@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kalyx · Tableau de bord</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root { --fond:#0e0f17; --carte:#171926; --bord:#262a3d; --txt:#e6e8f2; --sub:#8b90a8; --acc:#8b5cf6; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--fond); color:var(--txt); font-family: system-ui, Segoe UI, Roboto, sans-serif; }
+  header { display:flex; justify-content:space-between; align-items:center; padding:18px 24px; border-bottom:1px solid var(--bord); }
+  header h1 { margin:0; font-size:20px; }
+  #statut { font-size:13px; color:var(--sub); }
+  .ok { color:#57f287; } .ko { color:#ed4245; }
+  main { padding:20px 24px; display:grid; gap:16px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+  .carte { background:var(--carte); border:1px solid var(--bord); border-radius:14px; padding:16px; }
+  .carte h3 { margin:0 0 6px; font-size:13px; color:var(--sub); font-weight:500; }
+  .valeur { font-size:26px; font-weight:600; }
+  .sous { font-size:13px; color:var(--sub); margin-top:4px; }
+  .large { grid-column: span 2; } .xl { grid-column: 1 / -1; }
+  @media (max-width: 700px) { .large { grid-column: 1 / -1; } }
+  canvas { max-height: 220px; }
+  ul { margin:0; padding-left:18px; font-size:13px; line-height:1.7; color:var(--txt); }
+  .vide { color:var(--sub); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📊 Kalyx · Tableau de bord</h1>
+  <div id="statut">Chargement…</div>
+</header>
+
+<main>
+  <div class="carte"><h3>Latence</h3><div class="valeur" id="lat">–</div><div class="sous">ms</div></div>
+  <div class="carte"><h3>CPU</h3><div class="valeur" id="cpu">–</div><div class="sous">%</div></div>
+  <div class="carte"><h3>RAM</h3><div class="valeur" id="ram">–</div><div class="sous">%</div></div>
+  <div class="carte"><h3>Uptime</h3><div class="valeur" id="uptime">–</div><div class="sous" id="serv"></div></div>
+
+  <div class="carte large"><h3>Latence et surcharge</h3><canvas id="cGraph"></canvas></div>
+  <div class="carte large"><h3>Assistant IA</h3><canvas id="cIA"></canvas></div>
+
+  <div class="carte"><h3>IA · état</h3><div class="valeur" id="iaEtat">–</div>
+    <div class="sous" id="iaDetail"></div></div>
+  <div class="carte"><h3>Messages IA aujourd'hui</h3><div class="valeur" id="iaMsg">–</div>
+    <div class="sous" id="iaSess"></div></div>
+  <div class="carte"><h3>Serveurs qui utilisent le plus l'IA</h3><canvas id="cTop"></canvas><div id="topVide" class="vide"></div></div>
+  <div class="carte"><h3>En service maintenant</h3><ul id="service"></ul><div id="serviceVide" class="vide"></div></div>
+
+  <div class="carte xl"><h3>Activité des développeurs</h3><ul id="dev"></ul><div id="devVide" class="vide"></div></div>
+</main>
+
+<script>
+/* ↓↓↓ À remplir une seule fois ↓↓↓ */
+const GITHUB_USER = "Officiel-Kalyx";
+const GIST_ID     = "https://gist.github.com/Official-Kalyx/cb99a47a177530d0af05761d7cf9f5d8";
+/* ↑↑↑ ----------------------------- ↑↑↑ */
+
+const URL = `https://gist.githubusercontent.com/${GITHUB_USER}/${GIST_ID}/raw/stats.json`;
+const fmtUptime = s => `${Math.floor(s/3600)}h ${String(Math.floor(s%3600/60)).padStart(2,'0')}min`;
+const nettoyer = t => String(t).replace(/<@!?(\d+)>/g, '@utilisateur').replace(/<@&(\d+)>/g, '@rôle');
+const opts = { animation: false, responsive: true, plugins: { legend: { labels: { color: '#8b90a8' } } },
+  scales: { x: { ticks: { color: '#8b90a8', maxTicksLimit: 8 }, grid: { color: '#262a3d' } },
+            y: { ticks: { color: '#8b90a8' }, grid: { color: '#262a3d' }, beginAtZero: true } } };
+
+const cGraph = new Chart(document.getElementById('cGraph'), { type: 'line', data: { labels: [], datasets: [
+  { label: 'Latence (ms)', data: [], borderColor: '#5865f2', tension: .3, pointRadius: 0 },
+  { label: 'CPU %', data: [], borderColor: '#fee75c', tension: .3, pointRadius: 0 },
+  { label: 'RAM %', data: [], borderColor: '#57f287', tension: .3, pointRadius: 0 } ] }, options: opts });
+const cIA = new Chart(document.getElementById('cIA'), { type: 'line', data: { labels: [], datasets: [
+  { label: 'Sessions IA', data: [], borderColor: '#eb459e', tension: .3, pointRadius: 0 } ] }, options: opts });
+const cTop = new Chart(document.getElementById('cTop'), { type: 'bar', data: { labels: [], datasets: [
+  { label: 'Messages', data: [], backgroundColor: '#5865f2' } ] },
+  options: { indexAxis: 'y', ...opts, plugins: { legend: { display: false } } } });
+
+async function majDonnees() {
+  const st = document.getElementById('statut');
+  try {
+    const r = await fetch(`${URL}?t=${Date.now()}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+
+    const age = Math.floor(Date.now()/1000 - d.maj);
+    st.innerHTML = age > 180 ? `<span class="ko">⚠️ Données anciennes (${Math.floor(age/60)} min) : le bot ne répond pas</span>`
+                             : `<span class="ok">● En direct</span> · mis à jour il y a ${age} s`;
+
+    document.getElementById('lat').textContent = d.latence;
+    document.getElementById('cpu').textContent = d.cpu.toFixed(1);
+    document.getElementById('ram').textContent = d.ram.toFixed(1);
+    document.getElementById('uptime').textContent = fmtUptime(d.uptime);
+    document.getElementById('serv').textContent = `${d.serveurs} serveurs · ${d.utilisateurs} membres`;
+
+    const h = d.historique, labels = h.map((_, i) => i);
+    cGraph.data.labels = labels;
+    cGraph.data.datasets[0].data = h.map(p => p.lat);
+    cGraph.data.datasets[1].data = h.map(p => p.cpu);
+    cGraph.data.datasets[2].data = h.map(p => p.ram);
+    cGraph.update();
+    cIA.data.labels = labels;
+    cIA.data.datasets[0].data = h.map(p => p.sessions);
+    cIA.update();
+
+    document.getElementById('iaEtat').innerHTML = d.ia.active ? '<span class="ok">Activée</span>' : '<span class="ko">Désactivée</span>';
+    document.getElementById('iaDetail').textContent = `Blacklist ${d.ia.blacklist} · Whitelist ${d.ia.whitelist} · Serveurs coupés ${d.ia.serveurs_coupes}`;
+    document.getElementById('iaMsg').textContent = d.ia.messages_jour;
+    document.getElementById('iaSess').textContent = `${d.ia.sessions} session(s) active(s)`;
+
+    cTop.data.labels = d.top_ia.map(t => t.nom);
+    cTop.data.datasets[0].data = d.top_ia.map(t => t.messages);
+    cTop.update();
+    document.getElementById('topVide').textContent = d.top_ia.length ? '' : "Aucune utilisation aujourd'hui";
+
+    const srv = document.getElementById('service');
+    srv.innerHTML = d.en_service.map(s => `<li>${s.etat === 'pause' ? '⏸️' : '▶️'} ${s.nom} · ${s.serveur}</li>`).join('');
+    document.getElementById('serviceVide').textContent = d.en_service.length ? '' : 'Personne en service';
+
+    const dev = document.getElementById('dev');
+    dev.innerHTML = d.activite_dev.map(l => `<li>${nettoyer(l)}</li>`).join('');
+    document.getElementById('devVide').textContent = d.activite_dev.length ? '' : 'Aucune activité';
+  } catch (e) {
+    st.innerHTML = `<span class="ko">Impossible de lire les stats (${e.message}). Vérifie GITHUB_USER et GIST_ID.</span>`;
+  }
+}
+majDonnees();
+setInterval(majDonnees, 15000);
+</script>
+</body>
+</html>
